@@ -6,9 +6,12 @@ publish an OTA can steal keys or rewrite transactions without touching the
 chain's cryptography. This document records what changed, the verification
 evidence, the exact manual steps still required, and the residual risks.
 
-> Status: code/workflow changes committed on branch `security/ota-cicd-hardening`.
-> GitHub settings + the private-key secret + a new signed store build are
-> **owner actions** (below) and are NOT yet applied.
+> Status: code/workflow changes merged to master (PR #45). Branch protection +
+> secret scanning/push protection are **applied**. The production Environment
+> **approval gate is NOT yet armed** — the first config left `reviewers:[]` and
+> must be re-applied via §3a (JSON body) and verified. The private-key Environment
+> secret and a new signed store build remain **owner actions** (below).
+> Code signing is configured but UNPROVEN until a build rejects a bad update (§7).
 
 ---
 
@@ -42,12 +45,19 @@ new build with a new cert).
 
 1. **Back it up** to a secrets manager (1Password / Bitwarden / a hardware-backed
    store). Keep it out of email, Slack, cloud drives, and any repo.
-2. **Add it as a GitHub Actions secret** so the OTA workflow can sign:
-   - Settings → Secrets and variables → Actions → New repository secret
+2. **Add it as an `production` *Environment* secret** (NOT a plain repo secret) so
+   only the approved `eas-update.yml` job — which runs in the `production`
+   Environment — can read it. A repo-wide secret is readable by *every* workflow;
+   an Environment secret is gated behind the same approval as the deploy.
+   - Settings → Environments → production → Environment secrets → Add secret
    - Name: `EXPO_UPDATES_PRIVATE_KEY`
    - Value: the full contents of `keys/private-key.pem` (including the
      `-----BEGIN/END PRIVATE KEY-----` lines)
-   - Or via CLI: `gh secret set EXPO_UPDATES_PRIVATE_KEY < keys/private-key.pem`
+   - Or via CLI: `gh secret set EXPO_UPDATES_PRIVATE_KEY --env production < keys/private-key.pem`
+   - **Caveat:** an Environment secret narrows *access*, but it does not make an
+     approved-but-malicious workflow safe. The key's real protection is keeping it
+     out of the repo and guarding `.github/workflows/**` changes as strictly as app
+     code (branch protection + review of workflow diffs).
 3. **Rotation** (do before the 2036 expiry, or immediately if the key is ever
    suspected compromised): regenerate the pair, re-configure, ship a new build,
    and update the secret:
@@ -72,19 +82,45 @@ yourself out). The **Environment approval gate** is the safe control for a solo
 maintainer (you can approve your own deployments).
 
 ### 3a. Production Environment + approval gate (the key control)
+**Gotcha found in verification:** `gh api -F 'reviewers[][id]=…'` form-encoding does
+NOT attach reviewers to this endpoint — it silently creates the environment with
+`"reviewers":[]` (an *unarmed* gate that looks configured but approves nothing).
+You MUST send a JSON body. Also set `can_admins_bypass:false` (else an admin just
+skips the gate) and `prevent_self_review:false` (else a solo maintainer who starts
+the deploy can't approve it — self-lockout).
+
+Write this to `env-prod.json`:
+```json
+{
+  "wait_timer": 0,
+  "prevent_self_review": false,
+  "can_admins_bypass": false,
+  "reviewers": [
+    { "type": "User", "id": 205371434 },
+    { "type": "User", "id": 37160508 }
+  ],
+  "deployment_branch_policy": { "protected_branches": false, "custom_branch_policies": true }
+}
 ```
-# Create the environment and require the owner to approve each OTA publish.
-gh api -X PUT repos/cyberdreadx/Qwalla/environments/production \
-  -f 'wait_timer=0' \
-  -F 'reviewers[][type]=User' -F 'reviewers[][id]=205371434' \
-  -F 'deployment_branch_policy[protected_branches]=false' \
-  -F 'deployment_branch_policy[custom_branch_policies]=true'
+(Both accounts listed because the repo is owned by `cyberdreadx` [205371434] while
+the local `gh` CLI authenticates as `rougecoin-project` [37160508] — only ONE needs
+to approve, so either login can clear the gate. Drop the one you don't control.)
+```
+gh api -X PUT repos/cyberdreadx/Qwalla/environments/production --input env-prod.json
 # Restrict which branch the OTA can deploy from (master only):
 gh api -X POST repos/cyberdreadx/Qwalla/environments/production/deployment-branch-policies \
   -f 'name=master' -f 'type=branch'
 ```
-Effect: running the OTA workflow pauses until the required reviewer approves, from
-master only. A compromised developer account can't publish alone.
+Then VERIFY it actually armed (do not trust the PUT's 200):
+```
+gh api repos/cyberdreadx/Qwalla/environments/production \
+  --jq '{admins_bypass:.can_admins_bypass, rule:(.protection_rules[]|select(.type=="required_reviewers")|{prevent_self_review,reviewers:[.reviewers[].reviewer.login]})}'
+# expect: admins_bypass:false, reviewers:[...non-empty...], prevent_self_review:false
+```
+Effect: running the OTA workflow pauses until a required reviewer approves, from
+master only, with no admin bypass. A compromised developer account can't publish
+alone. **This is CI-publish only** — see §7: a laptop with the Expo token can still
+`eas update` outside CI and skip this gate entirely.
 
 ### 3b. Branch protection on master
 ```
@@ -172,8 +208,25 @@ current bundle). This requires a native build and is listed under manual steps.
 
 ## 7. Residual risks / not-yet-done
 
+- **Code signing is CONFIGURED, not OPERATIONAL.** No cert-embedding build has
+  shipped and no build has *demonstrably rejected* an unsigned/tampered update yet.
+  Until that end-to-end rejection is shown on a real build, treat signing as
+  unproven. **Do NOT re-enable production OTA publishing until (a) the signed build
+  is released and (b) a compatible test build has visibly rejected an unsigned or
+  tampered update.**
 - The protection is only **real once the new signed build is in users' hands** —
-  until then the current binaries still accept unsigned updates.
+  until then the current installed binaries have no embedded cert and still accept
+  unsigned updates exactly as before.
+- **The Environment gate only covers CI publishing.** It gates `eas-update.yml`.
+  Anyone holding a valid `EXPO_TOKEN` can run `eas update --channel production` from
+  a laptop and bypass the GitHub approval entirely. Compensating controls: keep
+  `EXPO_TOKEN` scoped + rotated (§4), store it ONLY as a `production` Environment
+  secret, and never paste it into a local shell. There is no server-side "only CI
+  may publish" switch in EAS — token custody IS the control for the out-of-band path.
+- **Approval gates can look armed but be empty — always verify.** On first config
+  via form-encoded params the `production` Environment came back with
+  `"reviewers":[]` and `can_admins_bypass:true` (i.e. no gate at all) despite a 200.
+  Re-run the §3a verify `--jq` after ANY change and confirm reviewers is non-empty.
 - `required_pull_request_reviews` is intentionally **off** (solo-maintainer
   lockout) — a single trusted developer can still push to master; the Environment
   approval gate is the compensating control for *production publish*.
@@ -190,10 +243,15 @@ current bundle). This requires a native build and is listed under manual steps.
 ## Manual steps checklist (owner)
 
 - [ ] Back up `keys/private-key.pem` to a secrets manager; confirm it's NOT in git.
-- [ ] `gh secret set EXPO_UPDATES_PRIVATE_KEY < keys/private-key.pem`
-- [ ] Apply §3a (production Environment + reviewer), §3b (branch protection),
-      §3c (secret scanning).
+- [ ] `gh secret set EXPO_UPDATES_PRIVATE_KEY --env production < keys/private-key.pem`
+      (Environment secret, NOT a repo-wide secret — §2.)
+- [x] §3b branch protection (`enforce_admins=true`, checks required) — applied.
+- [x] §3c secret scanning + push protection — applied.
+- [ ] **§3a production Environment gate — RE-ARM: first attempt left `reviewers:[]`
+      and `can_admins_bypass:true` (unarmed). Apply the JSON-body PUT, then run the
+      verify `--jq` and confirm reviewers is non-empty + admins_bypass:false.**
 - [ ] Scope + rotate `EXPO_TOKEN`; set repo default workflow token to read-only (§4).
-- [ ] Merge `security/ota-cicd-hardening` to master.
+- [x] Merge `security/ota-cicd-hardening` to master — done (PR #45).
 - [ ] Build + submit a new store build (cert embedded); then publish a fresh
-      signed update and test accept/reject on a cert-build (§5, §6).
+      signed update and test accept/reject on a cert-build (§5, §6). **Do not
+      re-enable production OTA until this rejection is demonstrated (§7).**
