@@ -16,6 +16,7 @@ import { nativePubkeyToAddress } from '@qwalla/core/wallet/address';
 import { reviewSignMessageRequest, signMessage, type SignMessageReview } from '@/lib/sign-message';
 import { authorizeSignTransaction } from '@/lib/sign-transaction-request';
 import {
+  attachToWire,
   authorizeCallContract,
   signedCallBody,
   type BalanceLike,
@@ -287,7 +288,10 @@ async function handleCallContract(
           txId: data.txId,
           fee: data.fee,
           gasLimit: prepared.review.gasLimit,
-          attach: prepared.payload.attach ?? null,
+          // `attach` echoes what was signed (null = none). The amount crosses the bridge as a
+          // decimal string when it exceeds Number.MAX_SAFE_INTEGER (a bigint can't go through JSON),
+          // matching the wire form the dApp uses to send one in.
+          attach: prepared.review.attach ? attachToWire(prepared.review.attach) : null,
           // The network the signature is valid on (null only on an unreached local devnet).
           chainId: prepared.review.network.chainId,
           preview: data.preview,

@@ -113,7 +113,7 @@ build, with the same field names and units, so one code path works everywhere:
 | `method` | string | Contract function to call. |
 | `args` | JSON | Arguments; default `{}`. |
 | `gasLimit` | integer | 1 – 10,000,000. The fee is `gasLimit × 0.000001` XRGE, charged up front. If omitted, Qwalla dry-runs the call and signs `ceil(gasUsed × 1.5) + 1000` (the SDK rule). |
-| `attach` | `{ symbol, amount }` | **Payable call**: pays the contract. `symbol` is `"XRGE"` or a token symbol (1–32 letters, digits, `_`, `-`; upper-cased). `amount` is a **positive integer**: **quanta** for XRGE (1 XRGE = 1,000,000,000 quanta), **raw units** for a token. A digit string is accepted and sent as a JSON integer; it must be ≤ `Number.MAX_SAFE_INTEGER`. Omit `attach` for a normal call. |
+| `attach` | `{ symbol, amount }` | **Payable call**: pays the contract. `symbol` is `"XRGE"` or a token symbol (1–32 letters, digits, `_`, `-`; upper-cased). `amount` is a **positive integer** up to **u64::MAX** (18446744073709551615): **quanta** for XRGE (1 XRGE = 1,000,000,000 quanta), **raw units** for a token. Pass it as a **decimal string** for anything above `Number.MAX_SAFE_INTEGER` (9007199254740991 quanta, ~9,007,199 XRGE) — a JS `number` that large loses precision and is **refused**. Small amounts may stay plain numbers. Omit `attach` for a normal call. |
 | `chainId` | string, optional | The network you mean: `"rougechain-mainnet-1"` or `"rougechain-devnet-1"` (testnet) — `getNetwork().chainId`. Another network's id is refused; without it the sheet shows a warning. |
 
 ```js
@@ -132,6 +132,17 @@ const res = await window.rougechain.callContract({
 
 // Pay 25 raw units of a token
 await window.rougechain.callContract({ contractAddr: '86fe93e2…', method: 'pay', attach: { symbol: 'GOLD', amount: 25 } });
+
+// Buy an NFT priced at 50,000,000 XRGE — above MAX_SAFE_INTEGER, so pass a decimal STRING.
+// (xrgeToQuanta returns a bigint; stringify it for the bridge.)
+import { xrgeToQuanta } from '@rougechain/sdk';
+await window.rougechain.callContract({
+  contractAddr: '86fe93e2…',
+  method: 'buy',
+  args: { listingId: 42 },
+  attach: { symbol: 'XRGE', amount: String(xrgeToQuanta('50000000')) }, // "50000000000000000"
+});
+// res.attach.amount comes back as the same decimal string when it exceeds MAX_SAFE_INTEGER.
 ```
 
 The RougeChain extension's form also works:
