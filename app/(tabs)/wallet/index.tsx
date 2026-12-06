@@ -10,6 +10,7 @@ import {
   Image,
   InteractionManager,
   Linking,
+  Modal,
   Platform,
   Pressable,
   RefreshControl,
@@ -104,6 +105,8 @@ export default function WalletHomeScreen() {
   // NFTs the wallet owns + a collectionId -> {image,name} map for thumbnails.
   const [nfts, setNfts] = useState<NftItem[]>([]);
   const [nftCollections, setNftCollections] = useState<Record<string, { image?: string; name?: string }>>({});
+  // The NFT whose action sheet (Send / View) is open, or null when closed.
+  const [nftAction, setNftAction] = useState<NftItem | null>(null);
   const [prices, setPrices] = useState<PricePoint[]>([]);
   const [poolLabel, setPoolLabel] = useState('XRGE');
   // Plot XRGE priced in the quote token; invert when XRGE is the pool's token_b.
@@ -918,12 +921,7 @@ export default function WalletHomeScreen() {
                   <Pressable
                     key={`${n.collection_id}:${n.token_id}`}
                     style={({ pressed }) => [styles.nftCard, pressed && { opacity: 0.8 }]}
-                    onPress={() =>
-                      router.push({
-                        pathname: '/(tabs)/browser',
-                        params: { url: `${network.web}/nfts/${n.collection_id}` },
-                      })
-                    }>
+                    onPress={() => setNftAction(n)}>
                     <RemoteImage
                       uri={col?.image}
                       style={styles.nftImage}
@@ -943,6 +941,75 @@ export default function WalletHomeScreen() {
             </View>
           </CollapsibleSection>
         )}
+
+        {/* NFT action sheet: Send (native) or View on the explorer. */}
+        <Modal visible={nftAction !== null} transparent animationType="fade" onRequestClose={() => setNftAction(null)}>
+          <Pressable style={styles.nftSheetOverlay} onPress={() => setNftAction(null)}>
+            <Pressable style={styles.nftSheet} onPress={() => {}}>
+              {nftAction && (() => {
+                const col = nftCollections[nftAction.collection_id];
+                return (
+                  <>
+                    <View style={styles.nftSheetHeader}>
+                      <RemoteImage
+                        uri={col?.image}
+                        style={styles.nftSheetImage}
+                        fallback={
+                          <View style={[styles.nftSheetImage, { justifyContent: 'center', alignItems: 'center' }]}>
+                            <Ionicons name="images-outline" size={24} color={colors.textTertiary} />
+                          </View>
+                        }
+                      />
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.nftSheetName} numberOfLines={1}>
+                          {nftAction.name || col?.name || 'NFT'}
+                        </Text>
+                        <Text style={styles.nftSheetSub} numberOfLines={1}>#{nftAction.token_id}</Text>
+                      </View>
+                    </View>
+                    <Pressable
+                      style={({ pressed }) => [styles.nftSheetAction, pressed && { opacity: 0.7 }]}
+                      onPress={() => {
+                        const n = nftAction;
+                        setNftAction(null);
+                        // Only pass a short, remote image URL as a route param — a base64
+                        // data: URI (some collections use one) can blow past Android's
+                        // intent/URL size limits, so omit it and let the screen placeholder.
+                        const img = col?.image;
+                        const safeImg = img && !img.startsWith('data:') && img.length < 512 ? img : '';
+                        router.push({
+                          pathname: '/(tabs)/wallet/send-nft',
+                          params: {
+                            collectionId: n.collection_id,
+                            tokenId: String(n.token_id),
+                            name: n.name || col?.name || '',
+                            image: safeImg,
+                            collectionName: col?.name ?? '',
+                          },
+                        });
+                      }}>
+                      <Ionicons name="paper-plane-outline" size={18} color={colors.accent} />
+                      <Text style={styles.nftSheetActionText}>{t('nsend_send')}</Text>
+                    </Pressable>
+                    <Pressable
+                      style={({ pressed }) => [styles.nftSheetAction, pressed && { opacity: 0.7 }]}
+                      onPress={() => {
+                        const n = nftAction;
+                        setNftAction(null);
+                        router.push({
+                          pathname: '/(tabs)/browser',
+                          params: { url: `${network.web}/nfts/${n.collection_id}` },
+                        });
+                      }}>
+                      <Ionicons name="open-outline" size={18} color={colors.textSecondary} />
+                      <Text style={styles.nftSheetActionTextMuted}>{t('nsend_view_explorer')}</Text>
+                    </Pressable>
+                  </>
+                );
+              })()}
+            </Pressable>
+          </Pressable>
+        </Modal>
 
         {/* Recent activity */}
         <CollapsibleSection title={t('w_recent_activity')}>
@@ -1504,6 +1571,29 @@ const styles = StyleSheet.create({
   nftImagePlaceholder: { alignItems: 'center', justifyContent: 'center' },
   nftName: { color: colors.text, fontSize: 13, fontWeight: '600', marginTop: 8 },
   nftId: { color: colors.textTertiary, fontSize: 11, marginTop: 2 },
+  nftSheetOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'flex-end' },
+  nftSheet: {
+    backgroundColor: colors.surface,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    paddingTop: spacing.lg,
+    paddingBottom: spacing.xxl,
+    paddingHorizontal: spacing.lg,
+  },
+  nftSheetHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: spacing.md },
+  nftSheetImage: { width: 48, height: 48, borderRadius: radius.sm, backgroundColor: colors.bg },
+  nftSheetName: { color: colors.text, fontSize: 15, fontWeight: '700' },
+  nftSheetSub: { color: colors.textTertiary, fontSize: 12, marginTop: 2 },
+  nftSheetAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 14,
+    paddingHorizontal: 12,
+    borderRadius: radius.sm,
+  },
+  nftSheetActionText: { color: colors.accent, fontSize: 15, fontWeight: '700' },
+  nftSheetActionTextMuted: { color: colors.textSecondary, fontSize: 15, fontWeight: '600' },
   mutedText: {
     color: colors.textSecondary,
     textAlign: 'center',
