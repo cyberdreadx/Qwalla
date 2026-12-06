@@ -1,16 +1,24 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { colors, spacing } from '@/constants/theme';
+import { colors, radius, spacing } from '@/constants/theme';
+import QRScanner from '@/components/dapp/QRScanner';
 import { WalletAvatar } from '@/components/WalletAvatar';
 import { rc } from '@/lib/rougechain';
 import { acceptChat } from '@/lib/message-requests';
+import { resolvePublicKeyByAddress } from '@/lib/wallet-directory';
 import { useWalletStore } from '@/stores/wallet';
 import { nativePubkeyToAddress } from '@qwalla/core/wallet';
 import { useT } from '@/lib/i18n';
+import { isRougeAddress } from '@rougechain/sdk';
+
+/** A pasted query that could address someone not in the directory: a rouge1 address or a raw hex key. */
+function looksLikeTarget(q: string): boolean {
+  return isRougeAddress(q) || /^[0-9a-fA-F]{64,}$/.test(q);
+}
 
 type RegWallet = {
   publicKey?: string;
@@ -33,6 +41,8 @@ export default function NewChatScreen() {
   const [contacts, setContacts] = useState<RegWallet[]>([]);
   const [addrMap, setAddrMap] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState('');
+  const [showScanner, setShowScanner] = useState(false);
 
   useEffect(() => {
     void (async () => {
@@ -58,9 +68,14 @@ export default function NewChatScreen() {
     })();
   }, []);
 
-  async function startWith(peer: RegWallet) {
+  function startWith(peer: RegWallet) {
+    return startWithPk(getPk(peer));
+  }
+
+  // Message a public key directly — shared by the directory rows and the
+  // "message this address" affordance (which resolves an address to its key first).
+  async function startWithPk(peerPk: string) {
     if (!wallet || busy) return;
-    const peerPk = getPk(peer);
     if (!peerPk || peerPk === wallet.publicKey) {
       Alert.alert(t('mnew_invalid_contact'));
       return;
@@ -102,10 +117,98 @@ export default function NewChatScreen() {
     }
   }
 
-  const filtered = contacts.filter((c) => getPk(c) !== wallet?.publicKey);
+  const q = query.trim();
+  const ql = q.toLowerCase();
+  const filtered = contacts.filter((c) => {
+    if (getPk(c) === wallet?.publicKey) return false;
+    if (!ql) return true;
+    const name = String(c.displayName || c.display_name || '').toLowerCase();
+    const pk = getPk(c).toLowerCase();
+    const addr = (addrMap[getPk(c)] || '').toLowerCase();
+    return name.includes(ql) || pk.includes(ql) || addr.includes(ql);
+  });
+  // Offer to message a pasted address/key that isn't already an exact row above,
+  // so you can reach anyone — even someone who never registered a display name.
+  const exactListed = filtered.some(
+    (c) => getPk(c).toLowerCase() === ql || (addrMap[getPk(c)] || '').toLowerCase() === ql,
+  );
+  const showMessageAddress = looksLikeTarget(q) && !exactListed;
+
+  const onScanAddress = (data: string) => {
+    let s = (data || '').trim();
+    const m = s.match(/^[a-z][a-z0-9+.-]*:(.+)$/i);
+    if (m) s = m[1];
+    s = s.split('?')[0].replace(/\s/g, '');
+    if (s) setQuery(s);
+  };
+
+  // Resolve the pasted query to a public key (a rouge1 address → key via the
+  // directory, then the chain), then open the chat. A raw key is used as-is.
+  async function onMessageAddress() {
+    if (busy) return;
+    let peerPk = q;
+    if (isRougeAddress(q)) {
+      peerPk =
+        (await resolvePublicKeyByAddress(q).catch(() => undefined)) ??
+        (await rc.resolveAddress(q).catch(() => null))?.publicKey ??
+        '';
+      if (!peerPk) {
+        Alert.alert(t('mnew_resolve_fail'));
+        return;
+      }
+    }
+    await startWithPk(peerPk);
+  }
 
   return (
     <SafeAreaView style={styles.safe}>
+      {/* Search / paste an address */}
+      <View style={styles.searchRow}>
+        <Ionicons name="search" size={16} color={colors.textTertiary} />
+        <TextInput
+          value={query}
+          onChangeText={setQuery}
+          placeholder={t('mnew_search_placeholder')}
+          placeholderTextColor={colors.textTertiary}
+          autoCapitalize="none"
+          autoCorrect={false}
+          style={styles.searchInput}
+        />
+        {query ? (
+          <Pressable onPress={() => setQuery('')} hitSlop={8}>
+            <Ionicons name="close-circle" size={16} color={colors.textTertiary} />
+          </Pressable>
+        ) : (
+          <Pressable onPress={() => setShowScanner(true)} hitSlop={8} style={styles.scanBtn}>
+            <Ionicons name="qr-code-outline" size={15} color={colors.accent} />
+            <Text style={styles.scanBtnText}>{t('mnew_scan')}</Text>
+          </Pressable>
+        )}
+      </View>
+
+      <QRScanner
+        visible={showScanner}
+        onClose={() => setShowScanner(false)}
+        onScanned={onScanAddress}
+        hint={t('mnew_scan_hint')}
+      />
+
+      {showMessageAddress && (
+        <Pressable
+          style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.surface }, busy && { opacity: 0.5 }]}
+          onPress={onMessageAddress}
+          disabled={busy}>
+          <View style={styles.groupIcon}>
+            <Ionicons name="send" size={18} color={colors.accent} />
+          </View>
+          <View style={styles.rowInfo}>
+            <Text style={styles.name}>{busy ? t('mnew_resolving') : t('mnew_message_address')}</Text>
+            <Text style={styles.addr} numberOfLines={1}>{q.length > 24 ? `${q.slice(0, 18)}…${q.slice(-4)}` : q}</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
+        </Pressable>
+      )}
+
       <Pressable
         style={({ pressed }) => [styles.groupBtn, pressed && { opacity: 0.7 }]}
         onPress={() => router.push('/(tabs)/messenger/new-group')}>
@@ -122,8 +225,9 @@ export default function NewChatScreen() {
         data={filtered}
         keyExtractor={(c) => getPk(c) || Math.random().toString()}
         contentContainerStyle={styles.list}
+        keyboardShouldPersistTaps="handled"
         ListEmptyComponent={
-          <Text style={styles.empty}>{t('mnew_no_wallets')}</Text>
+          <Text style={styles.empty}>{q ? t('mnew_no_match') : t('mnew_no_wallets')}</Text>
         }
         renderItem={({ item }) => {
           const pk = getPk(item);
@@ -157,6 +261,22 @@ export default function NewChatScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.bg },
+  searchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: spacing.md,
+    marginTop: spacing.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    backgroundColor: colors.input,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  searchInput: { flex: 1, color: colors.text, fontSize: 14, padding: 0 },
+  scanBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  scanBtnText: { color: colors.accent, fontSize: 12, fontWeight: '700' },
   hint: { color: colors.textSecondary, padding: spacing.md, lineHeight: 20, fontSize: 14 },
   list: { paddingHorizontal: spacing.md },
   row: {
