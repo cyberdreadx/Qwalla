@@ -524,6 +524,24 @@ declare module '@rougechain/sdk' {
   export function verifyTransaction(signedTx: SignedTx): boolean;
   export function generateNonce(): string;
   export function serializePayload(payload: unknown): Uint8Array;
+  /**
+   * `JSON.stringify` that writes `bigint` values as bare JSON integers (exact digits), so u64
+   * amounts above `Number.MAX_SAFE_INTEGER` can be signed and posted without rounding (SDK >=
+   * 1.16.0). For any value with no bigint in it the output is byte-identical to `JSON.stringify`,
+   * so existing signatures are unchanged. `serializePayload`, `RougeChain.post` and the contract
+   * client use it.
+   */
+  export function stringifyJson(value: unknown): string;
+  /**
+   * Validate a contract attachment and normalize it to what is signed: an upper-cased symbol and a
+   * positive integer amount (≤ u64::MAX). Amounts up to `Number.MAX_SAFE_INTEGER` come back as a
+   * `number` (unchanged wire format); larger ones as a `bigint`. Throws on an invalid attachment,
+   * including an unsafe JS number (SDK >= 1.16.0).
+   */
+  export function normalizeContractAttach(attach: { symbol: string; amount: number | bigint | string }): {
+    symbol: string;
+    amount: number | bigint;
+  };
   export function signRequest(wallet: Wallet | WalletKeys, payload: Record<string, unknown>): SignedTx;
   export function createSignedTokenApproval(
     wallet: Wallet | WalletKeys,

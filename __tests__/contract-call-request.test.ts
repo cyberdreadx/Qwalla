@@ -9,10 +9,12 @@ import {
   bytesToHex,
   createSignedContractCall,
   serializePayload,
+  stringifyJson,
 } from '@rougechain/sdk';
 
 import {
   CALL_ATTACH_TOO_LARGE,
+  CALL_ATTACH_UNSAFE_NUMBER,
   CALL_BAD_ARGS,
   CALL_BAD_ATTACH,
   CALL_BAD_ATTACH_AMOUNT,
@@ -25,6 +27,8 @@ import {
   CALL_NEEDS_CONTRACT_AND_METHOD,
   CALL_NOT_CONNECTED,
   CONTRACT_MAX_GAS,
+  U64_MAX,
+  attachToWire,
   authorizeCallContract,
   buildContractCallPayload,
   checkCallBalance,
@@ -222,16 +226,27 @@ describe('validation refusals', () => {
   const base = { contractAddr: ADDR, method: 'pay', gasLimit: 100_000 };
   const refuse = (params: unknown, error: string) => expect(parseCallContractParams(params)).toEqual({ error });
 
-  test('attach.amount must be a positive safe integer (quanta / raw units)', () => {
+  test('attach.amount must be a positive integer (quanta / raw units)', () => {
     for (const amount of [0, -1, 1.5, 0.5, '0.5', '1e3', '-5', '', ' ', null, true, {}, [], NaN, Infinity]) {
       refuse({ ...base, attach: { symbol: 'XRGE', amount } }, CALL_BAD_ATTACH_AMOUNT);
     }
     refuse({ ...base, attach: { symbol: 'XRGE' } }, CALL_BAD_ATTACH_AMOUNT);
     refuse({ ...base, attach: { symbol: 'XRGE', amount: '0' } }, CALL_BAD_ATTACH_AMOUNT);
-    refuse({ ...base, attach: { symbol: 'XRGE', amount: Number.MAX_SAFE_INTEGER + 1 } }, CALL_ATTACH_TOO_LARGE);
-    refuse({ ...base, attach: { symbol: 'XRGE', amount: '9007199254740992' } }, CALL_ATTACH_TOO_LARGE);
+    // A JS number above MAX_SAFE_INTEGER can't be exact → refused (must be a decimal string).
+    refuse({ ...base, attach: { symbol: 'XRGE', amount: Number.MAX_SAFE_INTEGER + 1 } }, CALL_ATTACH_UNSAFE_NUMBER);
+    // Above u64::MAX → refused whatever the form.
+    refuse({ ...base, attach: { symbol: 'XRGE', amount: (U64_MAX + 1n).toString() } }, CALL_ATTACH_TOO_LARGE);
+    // At the number cap: still a plain number (wire format unchanged).
     expect(parseCallContractParams({ ...base, attach: { symbol: 'XRGE', amount: Number.MAX_SAFE_INTEGER } })).toMatchObject({
       attach: { symbol: 'XRGE', amount: Number.MAX_SAFE_INTEGER },
+    });
+    // A digit string just above the number cap is accepted as an exact bigint.
+    expect(parseCallContractParams({ ...base, attach: { symbol: 'XRGE', amount: '9007199254740992' } })).toMatchObject({
+      attach: { symbol: 'XRGE', amount: 9007199254740992n },
+    });
+    // u64::MAX round-trips exactly.
+    expect(parseCallContractParams({ ...base, attach: { symbol: 'XRGE', amount: U64_MAX.toString() } })).toMatchObject({
+      attach: { symbol: 'XRGE', amount: U64_MAX },
     });
   });
 
@@ -599,5 +614,97 @@ describe('formatAttach — payable sheet shows the decimal-adjusted amount + raw
   });
   test('a 0-decimal RougeChain token is shown as-is (no conversion)', () => {
     expect(formatAttach({ symbol: 'GOLD', amount: 25 })).toBe('25 GOLD');
+  });
+  test('a large (bigint) amount formats exactly, from the bigint not a Number', () => {
+    expect(formatAttach({ symbol: 'XRGE', amount: 50000000000000000n })).toBe('50000000 XRGE');
+    expect(formatAttach({ symbol: 'GOLD', amount: U64_MAX })).toBe(`${U64_MAX} GOLD`);
+  });
+});
+
+// LATTICE needs to list and buy NFTs priced above ~9M XRGE (the MAX_SAFE_INTEGER quanta ceiling)
+// through nft_marketplace. The buy attaches the exact listing price, which is a u64 of quanta that
+// can exceed 2^53. @rougechain/sdk 1.16.0's stringifyJson writes a bigint as exact JSON digits, so
+// a large amount signs, posts and echoes back without ever passing through a lossy JS number.
+describe('attach amounts above Number.MAX_SAFE_INTEGER (u64 quanta)', () => {
+  const kp = ml_dsa65.keygen(new Uint8Array(32).fill(3));
+  const pk = bytesToHex(kp.publicKey);
+
+  test('no bigint → serialization is byte-identical to JSON.stringify (existing signatures unchanged)', async () => {
+    const plain = { type: 'contract_call', from: pk, method: 'm', gasLimit: 1000, args: { b: 2, a: 1 }, attach: { symbol: 'XRGE', amount: 500_000_000 } };
+    expect(stringifyJson(plain)).toBe(JSON.stringify(plain));
+    // the review's canonical payload is exactly what the old JSON.parse(signedText) produced
+    const { d } = deps();
+    const p = ok(
+      await authorizeCallContract(
+        { contractAddr: ADDR, method: 'm', args: { b: 2, a: 1 }, gasLimit: 1000, attach: { symbol: 'XRGE', amount: 500_000_000 } },
+        ORIGIN,
+        pk,
+        d,
+      ),
+    );
+    expect(p.payload).toEqual(JSON.parse(p.signedText));
+    expect((p.payload.attach as { amount: number }).amount).toBe(500_000_000);
+  });
+
+  test('50,000,000 XRGE (50000000000000000 quanta): signs, verifies, exact digits in bytes AND posted body', async () => {
+    const QUANTA = '50000000000000000'; // 50,000,000 × 1e9 — above MAX_SAFE_INTEGER
+    const { d } = deps({ balance: { balance_quanta: '100000000000000000000' } });
+    const p: PreparedContractCall = ok(
+      await authorizeCallContract(
+        overBridge({ contractAddr: ADDR, method: 'buy', args: { listingId: 42 }, gasLimit: 300_000, attach: { symbol: 'XRGE', amount: QUANTA } }),
+        ORIGIN,
+        pk,
+        d,
+      ),
+    );
+    // carried as an exact bigint, never a rounded number
+    expect((p.payload.attach as { amount: bigint }).amount).toBe(50000000000000000n);
+    // the signed bytes and the canonical payload both carry the exact digits, and agree
+    expect(p.signedText).toContain(`"amount":${QUANTA}`);
+    expect(new TextDecoder().decode(p.bytes)).toBe(p.signedText);
+    expect(bytesToHex(serializePayload(p.payload))).toBe(bytesToHex(p.bytes));
+    // signs and verifies over exactly those bytes
+    const sig = ml_dsa65.sign(p.bytes, kp.secretKey);
+    expect(ml_dsa65.verify(sig, p.bytes, kp.publicKey)).toBe(true);
+    // the POST body: payload_bytes_hex is the signed bytes; the posted JSON carries the exact digits
+    const body = signedCallBody(p, bytesToHex(sig), pk);
+    expect(body.payload_bytes_hex).toBe(bytesToHex(p.bytes));
+    expect(stringifyJson(body.payload)).toContain(`"amount":${QUANTA}`);
+    expect(stringifyJson(body)).toContain(QUANTA);
+    // display is exact (50,000,000 XRGE from the bigint)
+    expect(p.review.attach).toMatchObject({ symbol: 'XRGE', amount: 50000000000000000n, display: '50000000' });
+  });
+
+  test('u64::MAX round-trips through the dApp bridge exactly', async () => {
+    const { d } = deps();
+    // the page can only send the amount as a decimal string over the JSON bridge
+    const params = overBridge({ contractAddr: ADDR, method: 'buy', gasLimit: 1000, attach: { symbol: 'GOLD', amount: U64_MAX.toString() } });
+    const p = ok(
+      await authorizeCallContract(params, ORIGIN, pk, {
+        ...d,
+        getBalance: async () => ({ balance_quanta: '100000000000', token_balances_raw: { GOLD: U64_MAX.toString() } }),
+      }),
+    );
+    expect((p.payload.attach as { amount: bigint }).amount).toBe(U64_MAX);
+    expect(p.signedText).toContain(`"amount":${U64_MAX}`);
+    // the echo back to the dApp is the same decimal string (JSON can't carry a bigint) …
+    const wire = attachToWire(p.review.attach!);
+    expect(wire).toEqual({ symbol: 'GOLD', amount: U64_MAX.toString() });
+    // … and re-parsing that wire form normalizes back to the identical bigint
+    const back = ok(
+      parseCallContractParams({ contractAddr: ADDR, method: 'buy', gasLimit: 1000, attach: wire }) as CallContractRequest | { error: string },
+    );
+    expect(back.attach).toEqual({ symbol: 'GOLD', amount: U64_MAX });
+  });
+
+  test('an unsafe JS number is rejected with a clear error (not silently rounded)', () => {
+    expect(
+      parseCallContractParams({ contractAddr: ADDR, method: 'buy', gasLimit: 1000, attach: { symbol: 'XRGE', amount: 9_007_199_254_740_993 } }),
+    ).toEqual({ error: CALL_ATTACH_UNSAFE_NUMBER });
+    expect(CALL_ATTACH_UNSAFE_NUMBER).toContain('decimal string');
+    // and anything above u64::MAX is refused whatever the form, with its own clear error
+    expect(
+      parseCallContractParams({ contractAddr: ADDR, method: 'buy', gasLimit: 1000, attach: { symbol: 'XRGE', amount: (U64_MAX + 1n).toString() } }),
+    ).toEqual({ error: CALL_ATTACH_TOO_LARGE });
   });
 });

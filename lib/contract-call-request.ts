@@ -12,10 +12,12 @@
  * - `gasLimit` is an integer 1..10,000,000 (the node's DEFAULT_FUEL_LIMIT). The fee is
  *   gasLimit × 0.000001 XRGE (= gasLimit × 1,000 quanta), charged up front.
  * - `attach` (payable calls, node `v2_binding::parse_attach`): `symbol` is "XRGE" or a token
- *   symbol (1-32 of A-Z 0-9 _ -, upper-cased); `amount` is a positive INTEGER — quanta for XRGE
- *   (1 XRGE = 1,000,000,000 quanta), raw units for a token. The node rejects decimals and strings
- *   in the signed payload, so a digit string from the dApp is converted to a JSON number (as the
- *   SDK's `normalizeContractAttach` does) and must be <= Number.MAX_SAFE_INTEGER. No `attach`
+ *   symbol (1-32 of A-Z 0-9 _ -, upper-cased); `amount` is a positive INTEGER up to u64::MAX —
+ *   quanta for XRGE (1 XRGE = 1,000,000,000 quanta), raw units for a token. The node rejects
+ *   decimals and quoted strings in the signed payload; a digit string from the dApp is converted
+ *   to a JS `number` up to Number.MAX_SAFE_INTEGER and a `bigint` above it (the SDK's
+ *   `serializePayload` writes a bigint as exact JSON digits). A JS `number` above MAX_SAFE_INTEGER
+ *   is refused (it can't be exact) — large amounts must arrive as a decimal string. No `attach`
  *   key at all when nothing is attached: a non-payable call is byte-for-byte the call it was.
  *   The payment moves to the contract only if the call succeeds; the fee is charged either way.
  * - `chainId` (signatures commit to the network): the selected network's chain id, cross-checked
@@ -59,15 +61,27 @@ export const CALL_BAD_ATTACH = 'attach must be { symbol, amount }';
 export const CALL_BAD_ATTACH_SYMBOL = 'attach.symbol must be "XRGE" or a token symbol (1-32 letters, digits, _ or -)';
 export const CALL_BAD_ATTACH_AMOUNT =
   'attach.amount must be a positive integer (quanta for XRGE, raw units for tokens)';
-export const CALL_ATTACH_TOO_LARGE = `attach.amount exceeds Number.MAX_SAFE_INTEGER (${Number.MAX_SAFE_INTEGER})`;
+/** The chain stores attach amounts as a u64; nothing larger can be attached. */
+export const U64_MAX = 18_446_744_073_709_551_615n;
+export const CALL_ATTACH_TOO_LARGE = `attach.amount exceeds u64::MAX (${U64_MAX})`;
+/**
+ * A JS `number` above `Number.MAX_SAFE_INTEGER` can't represent the amount exactly, so Qwalla
+ * refuses it rather than sign a rounded value. The dApp must pass a decimal string (or bigint)
+ * for amounts above 9,007,199,254,740,991 quanta (~9,007,199 XRGE).
+ */
+export const CALL_ATTACH_UNSAFE_NUMBER = `attach.amount above ${Number.MAX_SAFE_INTEGER} must be a decimal string (a JS number would lose precision)`;
 export const CALL_BALANCE_UNAVAILABLE = 'Could not read the wallet balance; try again';
 export const CALL_BAD_CHAIN_ID = 'chainId must be the chain id string of the network';
 
 /** A payment attached to a contract call, as signed. */
 export interface ContractAttach {
   symbol: string;
-  /** Positive safe integer: quanta for XRGE, raw units for tokens. */
-  amount: number;
+  /**
+   * Positive integer: quanta for XRGE, raw units for tokens. A `number` up to
+   * `Number.MAX_SAFE_INTEGER`; a `bigint` above it (up to u64::MAX) — the SDK's `serializePayload`
+   * and POST bodies write a bigint as exact JSON digits, so large amounts sign/post without rounding.
+   */
+  amount: number | bigint;
 }
 
 /** What the dApp asked for, validated. */
@@ -154,6 +168,41 @@ export function formatAttach(a: ContractAttach): string {
   return `${human} ${a.symbol} (${a.amount} raw)`;
 }
 
+/**
+ * The attachment as it crosses the WebView bridge back to the dApp (JSON can't carry a bigint):
+ * the amount is a `number` when it fits one exactly, else a decimal string — the same wire form
+ * the dApp uses to send a large amount in.
+ */
+export function attachToWire(a: ContractAttach): { symbol: string; amount: number | string } {
+  return { symbol: a.symbol, amount: typeof a.amount === 'bigint' ? a.amount.toString() : a.amount };
+}
+
+/**
+ * Deep-sort object keys (recursively), preserving values — including `bigint`, which a
+ * `JSON.parse` round-trip would round. Produces the same key order as the SDK's `serializePayload`
+ * so the posted `payload` object matches the signed bytes exactly.
+ */
+function sortKeysDeep(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(sortKeysDeep);
+  if (v !== null && typeof v === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(v as Record<string, unknown>).sort()) {
+      out[k] = sortKeysDeep((v as Record<string, unknown>)[k]);
+    }
+    return out;
+  }
+  return v;
+}
+
+/** Pretty-print `args` for the sheet; a bigint (rare in args) is shown as its digit string. */
+function prettyArgs(v: unknown): string {
+  try {
+    return JSON.stringify(v, (_k, val) => (typeof val === 'bigint' ? val.toString() : val), 2) ?? '{}';
+  } catch {
+    return '{}';
+  }
+}
+
 /** Gas limit to sign for a call that used `gasUsed` in a dry run (same rule as the SDK and site). */
 export function suggestGasLimit(gasUsed: number): number {
   return Math.min(Math.ceil(gasUsed * 1.5) + 1000, CONTRACT_MAX_GAS);
@@ -172,16 +221,22 @@ export function normalizeAttach(v: unknown): { attach: ContractAttach | null } |
   let amount: bigint;
   if (typeof raw === 'number') {
     if (!Number.isInteger(raw)) return { error: CALL_BAD_ATTACH_AMOUNT };
-    if (!Number.isSafeInteger(raw)) return { error: CALL_ATTACH_TOO_LARGE };
+    // A JS number can't carry an exact integer above MAX_SAFE_INTEGER — refuse it (don't round).
+    // Large amounts must arrive as a decimal string (the WebView bridge wire form) or a bigint.
+    if (!Number.isSafeInteger(raw)) return { error: CALL_ATTACH_UNSAFE_NUMBER };
     amount = BigInt(raw);
+  } else if (typeof raw === 'bigint') {
+    amount = raw;
   } else if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) {
     amount = BigInt(raw.trim());
   } else {
     return { error: CALL_BAD_ATTACH_AMOUNT };
   }
   if (amount <= 0n) return { error: CALL_BAD_ATTACH_AMOUNT };
-  if (amount > BigInt(Number.MAX_SAFE_INTEGER)) return { error: CALL_ATTACH_TOO_LARGE };
-  return { attach: { symbol, amount: Number(amount) } };
+  if (amount > U64_MAX) return { error: CALL_ATTACH_TOO_LARGE };
+  // Keep the wire format unchanged below MAX_SAFE_INTEGER (a `number`); carry larger amounts as a
+  // `bigint`, which serializePayload / the POST body write as exact JSON digits.
+  return { attach: { symbol, amount: amount <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(amount) : amount } };
 }
 
 /**
@@ -329,9 +384,11 @@ export function reviewContractCall(
   const signedText = new TextDecoder().decode(bytes);
   const fee = BigInt(req.gasLimit) * QUANTA_PER_GAS;
   const payX = req.attach && req.attach.symbol === 'XRGE' ? BigInt(req.attach.amount) : 0n;
-  // Everything shown comes from the signed text, so args appear in signed key order.
-  const canonical = JSON.parse(signedText) as Record<string, unknown>;
-  const argsPretty = JSON.stringify(canonical.args, null, 2) ?? '{}';
+  // The canonical (signed) key order, preserving values exactly — a `JSON.parse(signedText)` would
+  // round an attach amount above MAX_SAFE_INTEGER back to a lossy number. This object re-serializes
+  // to the same bytes that were signed, so the posted `payload` field matches `payload_bytes_hex`.
+  const canonical = sortKeysDeep(payload) as Record<string, unknown>;
+  const argsPretty = prettyArgs(canonical.args);
   return {
     payload: canonical,
     signedText,
