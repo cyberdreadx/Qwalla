@@ -21,7 +21,7 @@ import {
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { PriceChart, type PricePoint } from '@/components/PriceChart';
+import { PriceChart, type PoolStatsLike, type PricePoint } from '@/components/PriceChart';
 import RemoteImage from '@/components/RemoteImage';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -109,6 +109,10 @@ export default function WalletHomeScreen() {
   const [nftAction, setNftAction] = useState<NftItem | null>(null);
   const [prices, setPrices] = useState<PricePoint[]>([]);
   const [poolLabel, setPoolLabel] = useState('XRGE');
+  // The non-XRGE side of the charted pool (e.g. qUSDC), for the chart's labels.
+  const [quoteSym, setQuoteSym] = useState('');
+  // volume_24h / trades_24h / tvl for the charted pool, or null while loading.
+  const [poolStats, setPoolStats] = useState<PoolStatsLike>(null);
   // Plot XRGE priced in the quote token; invert when XRGE is the pool's token_b.
   const [priceInvert, setPriceInvert] = useState(false);
   const [txs, setTxs] = useState<Tx[]>([]);
@@ -253,6 +257,7 @@ export default function WalletHomeScreen() {
           // getPriceHistory gives price_a_in_b; invert when XRGE is token_b so we
           // always plot XRGE priced in the quote token.
           setPriceInvert(syms.b === 'XRGE' && syms.a !== 'XRGE');
+          setQuoteSym(quote);
           setPoolLabel(quote ? `XRGE / ${quote}` : String(poolId));
           try {
             const hist = (await rc.dex.getPriceHistory(String(poolId))) as PricePoint[];
@@ -260,8 +265,15 @@ export default function WalletHomeScreen() {
           } catch {
             setPrices([]);
           }
+          try {
+            const st = await rc.dex.getPoolStats(String(poolId));
+            setPoolStats(st ?? null);
+          } catch {
+            setPoolStats(null);
+          }
         } else {
           setPrices([]);
+          setPoolStats(null);
         }
       }
 
@@ -1270,7 +1282,13 @@ export default function WalletHomeScreen() {
           {initialLoad ? (
             <Skeleton width="100%" height={140} radius={8} />
           ) : (
-            <PriceChart points={prices} label={poolLabel} invert={priceInvert} />
+            <PriceChart
+              points={prices}
+              baseSymbol="XRGE"
+              quoteSymbol={quoteSym || poolLabel}
+              invert={priceInvert}
+              stats={poolStats}
+            />
           )}
         </Card>
         </CollapsibleSection>
