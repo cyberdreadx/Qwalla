@@ -21,9 +21,10 @@
         ],
         "NSCameraUsageDescription": "Qwalla uses the camera to scan QR codes for wallet addresses and dApp connections.",
         "NSPhotoLibraryUsageDescription": "Qwalla uses your photo library to attach images to messages, mail, and token logos.",
-        "NSFaceIDUsageDescription": "Qwalla uses Face ID to unlock your wallet."
+        "NSFaceIDUsageDescription": "Qwalla uses Face ID to unlock your wallet.",
+        "ITSAppUsesNonExemptEncryption": false
       },
-      "buildNumber": "32"
+      "buildNumber": "33"
     },
     "android": {
       "package": "io.qwalla.app",
