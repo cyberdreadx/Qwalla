@@ -52,6 +52,10 @@ build.json
 desktop/release/
 desktop/release-browser/
 
+# Google Play submit service-account key (referenced by eas.json submit.android) — NEVER commit.
+google-service-account.json
+*service-account*.json
+
 # EAS Update code-signing PRIVATE key material — NEVER commit.
 keys/
 *private-key*.pem

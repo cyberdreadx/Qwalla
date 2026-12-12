@@ -36,6 +36,11 @@
       "ios": {
         "ascAppId": "6794071016",
         "appleTeamId": "YS4KCHSV3D"
+      },
+      "android": {
+        "serviceAccountKeyPath": "./google-service-account.json",
+        "track": "internal",
+        "releaseStatus": "draft"
       }
     }
   }
