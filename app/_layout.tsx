@@ -30,6 +30,7 @@ import { useLangStore } from '@/lib/i18n';
 import { useNetworkStore } from '@/stores/network';
 import { loadTokenDecimals } from '@/lib/token-decimals';
 import { useSettingsStore } from '@/stores/settings';
+import { useModsStore } from '@/stores/mods';
 import { useMutedConversations } from '@/stores/muted-conversations';
 import { useTrashedConversations } from '@/stores/trashed-conversations';
 import { useWalletStore } from '@/stores/wallet';
@@ -133,6 +134,8 @@ export default function RootLayout() {
     void useTrashedConversations.getState().hydrate();
     // Load the saved language preference (overrides device-locale default).
     void useLangStore.getState().hydrate();
+    // Load pinned mods so the mods sidebar is correct from first render.
+    void useModsStore.getState().hydrate();
   }, [hydrateSettings]);
 
   // Load the token decimals map (/api/tokens) once, and refresh it on network
@@ -241,6 +244,8 @@ export default function RootLayout() {
             <Stack.Screen name="index" options={{ headerShown: false }} />
             <Stack.Screen name="(auth)" options={{ headerShown: false }} />
             <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+            <Stack.Screen name="mod/[id]" options={{ headerShown: false, animation: 'slide_from_right' }} />
+            <Stack.Screen name="mods" options={{ headerShown: false, animation: 'slide_from_right' }} />
             <Stack.Screen name="help" options={{ headerShown: true, title: 'How Qwalla works' }} />
           </Stack>
           <ToastHost />
