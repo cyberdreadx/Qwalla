@@ -1,12 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Tabs } from 'expo-router';
-import { Platform, StyleSheet, useWindowDimensions } from 'react-native';
+import { router, Tabs } from 'expo-router';
+import { useState } from 'react';
+import { Platform, Pressable, StyleSheet, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { DesktopShell } from '@/components/DesktopShell';
+import { ModsSidebar } from '@/components/ModsSidebar';
 import { OnboardingTour } from '@/components/OnboardingTour';
 import { colors } from '@/constants/theme';
 import { IS_BROWSER_APP } from '@/lib/app-mode';
+import { AVAILABLE_MODS } from '@/lib/mods';
 import { useNotificationStore } from '@/stores/notifications';
 import { useSettingsStore } from '@/stores/settings';
 import { useWalletStore } from '@/stores/wallet';
@@ -37,6 +40,15 @@ export default function TabLayout() {
   const setSeenTutorial = useSettingsStore((s) => s.setSeenTutorial);
   const hasWallet = useWalletStore((s) => !!s.wallet);
   const showTour = settingsHydrated && !seenTutorial && hasWallet && !IS_BROWSER_APP;
+
+  // Mods sidebar: a right-edge pull tab opens a slide-in drawer of pinned mods.
+  // App-wide on mobile (the desktop build has the browser's web panels instead),
+  // gated to a real wallet and to builds that actually ship at least one mod.
+  const [modsOpen, setModsOpen] = useState(false);
+  // Native only for v1: the full-screen mod host uses react-native-webview, which
+  // on web falls back to the Electron shim (desktop) — plain mobile web has no
+  // equivalent, so the drawer stays off there. Desktop uses the browser panels.
+  const showMods = Platform.OS !== 'web' && !IS_BROWSER_APP && hasWallet && AVAILABLE_MODS.length > 0;
 
   return (
     <DesktopShell>
@@ -123,12 +135,53 @@ export default function TabLayout() {
         }}
       />
     </Tabs>
+    {showMods && (
+      <Pressable
+        onPress={() => setModsOpen(true)}
+        accessibilityLabel="Open mods"
+        style={[styles.modsTab, { bottom: bottomPad + 72 }]}
+      >
+        <Ionicons name="apps" size={20} color={colors.accent} />
+      </Pressable>
+    )}
+    <ModsSidebar
+      visible={modsOpen}
+      onClose={() => setModsOpen(false)}
+      onOpenMod={(mod) => {
+        setModsOpen(false);
+        router.push({ pathname: '/mod/[id]', params: { id: mod.id } });
+      }}
+      onManage={() => {
+        setModsOpen(false);
+        router.push('/mods');
+      }}
+    />
     <OnboardingTour visible={showTour} onClose={() => void setSeenTutorial(true)} />
     </DesktopShell>
   );
 }
 
 const styles = StyleSheet.create({
+  modsTab: {
+    position: 'absolute',
+    right: 0,
+    width: 34,
+    height: 52,
+    borderTopLeftRadius: 16,
+    borderBottomLeftRadius: 16,
+    backgroundColor: colors.chrome,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRightWidth: 0,
+    borderColor: colors.borderLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+    // Sit above the bottom tab bar, flush to the right edge like a drawer handle.
+    ...Platform.select({
+      ios: { shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 6, shadowOffset: { width: -2, height: 0 } },
+      android: { elevation: 6 },
+      default: {},
+    }),
+  },
   badge: {
     backgroundColor: colors.accent,
     color: colors.bg,
