@@ -18,6 +18,8 @@ type Props = {
   baseSymbol?: string;
   /** Quote asset XRGE is priced in (e.g. qUSDC). */
   quoteSymbol?: string;
+  /** The quote is a USD stablecoin: label it "USD" and show $ on prices, TVL and volume. */
+  quoteIsUsd?: boolean;
   height?: number;
   /**
    * True when XRGE is the pool's token_b — so "base priced in quote" reads
@@ -50,7 +52,10 @@ function fmtPrice(v: number): string {
   if (a >= 1000) return v.toLocaleString(undefined, { maximumFractionDigits: 0 });
   if (a >= 1) return v.toFixed(3);
   if (a >= 0.01) return v.toFixed(4);
-  return v.toPrecision(2);
+  // Tiny prices (XRGE ≈ $0.0000073): three significant digits in plain decimal
+  // notation — toPrecision() switches to "7.3e-7" below 1e-6.
+  const digits = Math.min(20, Math.ceil(-Math.log10(a)) + 2);
+  return v.toFixed(digits);
 }
 
 /** Compact K/M/B for volume + TVL. */
@@ -60,7 +65,7 @@ function fmtCompact(v: number | undefined): string {
   if (a >= 1e9) return (v / 1e9).toFixed(2) + 'B';
   if (a >= 1e6) return (v / 1e6).toFixed(2) + 'M';
   if (a >= 1e3) return (v / 1e3).toFixed(1) + 'K';
-  return v.toLocaleString(undefined, { maximumFractionDigits: 0 });
+  return v.toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
 /** Pick a price for a point in the requested direction, falling back to the reciprocal. */
@@ -134,6 +139,7 @@ export function PriceChart({
   points,
   baseSymbol = 'XRGE',
   quoteSymbol,
+  quoteIsUsd = false,
   height = 170,
   invert = false,
   stats = null,
@@ -151,8 +157,11 @@ export function PriceChart({
   // Effective direction: the pool's base-in-quote field, flipped by the toggle.
   const effInvert = flip ? !invert : invert;
 
-  const quote = quoteSymbol || 'quote';
+  const quote = quoteIsUsd ? 'USD' : quoteSymbol || 'quote';
   const label = flip ? `${quote} / ${baseSymbol}` : `${baseSymbol} / ${quote}`;
+  // "$" only when the number IS dollars: XRGE priced in USD, not XRGE-per-dollar.
+  const pfx = quoteIsUsd && !flip ? '$' : '';
+  const usd = quoteIsUsd ? '$' : '';
 
   // Full time-ordered, direction-resolved series.
   const allSeries = useMemo(() => {
@@ -250,7 +259,7 @@ export function PriceChart({
         ) : null}
       </View>
 
-      {stat ? <Text style={styles.price}>{fmtPrice(stat.last)}</Text> : null}
+      {stat ? <Text style={styles.price}>{pfx}{fmtPrice(stat.last)}</Text> : null}
 
       {!stat ? (
         <View style={styles.fallback}>
@@ -316,11 +325,11 @@ export function PriceChart({
       <View style={styles.row}>
         <View style={styles.stat}>
           <Text style={styles.statLabel}>Low</Text>
-          <Text style={styles.statValue}>{stat ? fmtPrice(stat.minV) : '—'}</Text>
+          <Text style={styles.statValue}>{stat ? pfx + fmtPrice(stat.minV) : '—'}</Text>
         </View>
         <View style={styles.stat}>
           <Text style={styles.statLabel}>High</Text>
-          <Text style={styles.statValue}>{stat ? fmtPrice(stat.maxV) : '—'}</Text>
+          <Text style={styles.statValue}>{stat ? pfx + fmtPrice(stat.maxV) : '—'}</Text>
         </View>
       </View>
 
@@ -328,11 +337,11 @@ export function PriceChart({
         <View style={styles.row}>
           <View style={styles.stat}>
             <Text style={styles.statLabel}>TVL</Text>
-            <Text style={styles.statValue}>{fmtCompact(stats.tvl)}</Text>
+            <Text style={styles.statValue}>{stats.tvl != null ? usd + fmtCompact(stats.tvl) : '—'}</Text>
           </View>
           <View style={styles.stat}>
             <Text style={styles.statLabel}>Vol 24h</Text>
-            <Text style={styles.statValue}>{fmtCompact(stats.volume_24h)}</Text>
+            <Text style={styles.statValue}>{stats.volume_24h != null ? usd + fmtCompact(stats.volume_24h) : '—'}</Text>
           </View>
           <View style={styles.stat}>
             <Text style={styles.statLabel}>Trades 24h</Text>

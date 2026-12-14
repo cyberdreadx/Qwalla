@@ -37,7 +37,8 @@ import { getSuggestedFee } from '@/lib/fees';
 import { useT } from '@/lib/i18n';
 import { readCache, writeCache } from '@/lib/message-cache';
 import { rc } from '@/lib/rougechain';
-import { formatNumber, formatXrge, formatUsd, l1ToHuman, formatL1Human } from '@/lib/format';
+import { formatNumber, formatXrge, formatUsd, l1ToHuman, formatL1Human, l1TokenDecimals } from '@/lib/format';
+import { normalizePoolStats, normalizePriceHistory } from '@/lib/price-history';
 import { pickXrgeBalance, pickTokenBalances } from '@/lib/token-decimals';
 import { getShieldedBalance } from '@/lib/note-store';
 import { fetchWalletUsdPrices, usdValue, type UsdPrices } from '@/lib/token-prices';
@@ -67,7 +68,13 @@ type WalletCache = {
   tokens: Record<string, number>;
   shieldedBal: number;
   txs: Tx[];
-  prices: PricePoint[];
+  /**
+   * Chart points in HUMAN units, already oriented as XRGE-in-quote. A new field
+   * name (was `prices`, raw node units) so caches from older builds are ignored
+   * instead of painting a price that's off by 10^decimals.
+   */
+  chartPrices?: PricePoint[];
+  chartQuote?: string;
   totalSupply: number;
   circulatingSupply: number;
 };
@@ -113,8 +120,6 @@ export default function WalletHomeScreen() {
   const [quoteSym, setQuoteSym] = useState('');
   // volume_24h / trades_24h / tvl for the charted pool, or null while loading.
   const [poolStats, setPoolStats] = useState<PoolStatsLike>(null);
-  // Plot XRGE priced in the quote token; invert when XRGE is the pool's token_b.
-  const [priceInvert, setPriceInvert] = useState(false);
   const [txs, setTxs] = useState<Tx[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [rougeAddr, setRougeAddr] = useState<string | null>(null);
@@ -230,6 +235,7 @@ export default function WalletHomeScreen() {
           pool_id?: string; id?: string;
           token_a?: string; token_b?: string;
           token_a_symbol?: string; token_b_symbol?: string;
+          reserve_a?: number; reserve_b?: number;
         }[];
         const poolIdOf = (p?: (typeof pools)[number]) => p?.pool_id ?? p?.id;
         const STABLES = ['qUSDC', 'XUSD', 'USDC'];
@@ -252,22 +258,27 @@ export default function WalletHomeScreen() {
           }) ?? pools.find(hasXrge);
         const poolId = poolIdOf(xrgePool) ?? poolIdOf(pools[0]);
         if (poolId) {
-          const syms = xrgePool ? symsOf(xrgePool) : { a: '', b: '' };
+          const chartPool = xrgePool ?? pools[0];
+          const syms = chartPool ? symsOf(chartPool) : { a: '', b: '' };
           const quote = syms.a === 'XRGE' ? syms.b : syms.a;
-          // getPriceHistory gives price_a_in_b; invert when XRGE is token_b so we
-          // always plot XRGE priced in the quote token.
-          setPriceInvert(syms.b === 'XRGE' && syms.a !== 'XRGE');
+          // The node reports prices and volumes in RAW base units; convert with each
+          // token's real decimals and orient as XRGE-in-quote (lib/price-history).
+          const side = {
+            baseIsA: syms.a === 'XRGE' || syms.b !== 'XRGE',
+            decA: l1TokenDecimals(syms.a),
+            decB: l1TokenDecimals(syms.b),
+          };
           setQuoteSym(quote);
           setPoolLabel(quote ? `XRGE / ${quote}` : String(poolId));
           try {
-            const hist = (await rc.dex.getPriceHistory(String(poolId))) as PricePoint[];
-            setPrices(Array.isArray(hist) ? hist : []);
+            const hist = await rc.dex.getPriceHistory(String(poolId));
+            setPrices(normalizePriceHistory(hist, side));
           } catch {
             setPrices([]);
           }
           try {
             const st = await rc.dex.getPoolStats(String(poolId));
-            setPoolStats(st ?? null);
+            setPoolStats(normalizePoolStats(st, chartPool, side));
           } catch {
             setPoolStats(null);
           }
@@ -417,7 +428,8 @@ export default function WalletHomeScreen() {
       setTokens((p) => (Object.keys(p).length ? p : c.tokens ?? {}));
       setShieldedBal((p) => (p ? p : c.shieldedBal ?? 0));
       setTxs((p) => (p.length ? p : c.txs ?? []));
-      setPrices((p) => (p.length ? p : c.prices ?? []));
+      setPrices((p) => (p.length ? p : c.chartPrices ?? []));
+      if (c.chartQuote) setQuoteSym((q) => q || c.chartQuote!);
       if (c.totalSupply) setTotalSupply((p) => (p && p !== FALLBACK_TOTAL_SUPPLY ? p : c.totalSupply));
       if (c.circulatingSupply) setCirculatingSupply((p) => (p ? p : c.circulatingSupply));
       setInitialLoad(false);
@@ -435,7 +447,8 @@ export default function WalletHomeScreen() {
       tokens,
       shieldedBal,
       txs,
-      prices,
+      chartPrices: prices,
+      chartQuote: quoteSym,
       totalSupply,
       circulatingSupply,
     } satisfies WalletCache);
@@ -448,6 +461,7 @@ export default function WalletHomeScreen() {
     shieldedBal,
     txs,
     prices,
+    quoteSym,
     totalSupply,
     circulatingSupply,
   ]);
@@ -1286,7 +1300,7 @@ export default function WalletHomeScreen() {
               points={prices}
               baseSymbol="XRGE"
               quoteSymbol={quoteSym || poolLabel}
-              invert={priceInvert}
+              quoteIsUsd={['QUSDC', 'XUSD', 'USDC'].includes(quoteSym.toUpperCase())}
               stats={poolStats}
             />
           )}
