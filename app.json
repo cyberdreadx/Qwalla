@@ -2,7 +2,7 @@
   "expo": {
     "name": "Qwalla",
     "slug": "Qwalla",
-    "version": "1.2.2",
+    "version": "1.2.3",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "qwalla",
@@ -24,7 +24,7 @@
         "NSFaceIDUsageDescription": "Qwalla uses Face ID to unlock your wallet.",
         "ITSAppUsesNonExemptEncryption": false
       },
-      "buildNumber": "33"
+      "buildNumber": "34"
     },
     "android": {
       "package": "io.qwalla.app",
