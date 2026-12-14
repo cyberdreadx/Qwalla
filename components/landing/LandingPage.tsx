@@ -154,6 +154,9 @@ function useLandingFonts() {
 const IOS_APPSTORE_URL = 'https://apps.apple.com/us/app/qwalla/id6794071016';
 const ANDROID_PLAY_URL =
   'https://play.google.com/store/apps/details?id=io.qwalla.app';
+/** Sideload APK (GitHub release) for GrapheneOS / de-Googled phones where Play says "incompatible". */
+const ANDROID_APK_URL =
+  'https://github.com/cyberdreadx/Qwalla/releases/download/android-v1.2.3/Qwalla-1.2.3.apk';
 /** Windows desktop installer (unsigned — SmartScreen warns on first run). */
 const DESKTOP_WIN_URL =
   'https://github.com/cyberdreadx/Qwalla/releases/download/desktop-v1.3.2/Qwalla.Setup.1.3.2.exe';
@@ -693,6 +696,20 @@ function DownloadSection() {
           <View>
             <Text style={styles.downloadSub}>{ANDROID_PLAY_URL ? t('dl_android_sub') : t('dl_coming')}</Text>
             <Text style={styles.downloadLabel}>{t('label_android')}</Text>
+          </View>
+        </Pressable>
+        <Pressable
+          disabled={!ANDROID_APK_URL}
+          style={({ pressed }) => [
+            styles.downloadCard,
+            !ANDROID_APK_URL && styles.downloadCardDisabled,
+            pressed && ANDROID_APK_URL && { opacity: 0.85 },
+          ]}
+          onPress={() => Linking.openURL(ANDROID_APK_URL)}>
+          <Ionicons name="logo-android" size={28} color={colors.text} />
+          <View>
+            <Text style={styles.downloadSub}>{ANDROID_APK_URL ? t('dl_apk_sub') : t('dl_coming')}</Text>
+            <Text style={styles.downloadLabel}>{t('label_apk')}</Text>
           </View>
         </Pressable>
         <Pressable
