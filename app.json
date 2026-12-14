@@ -24,7 +24,7 @@
         "NSFaceIDUsageDescription": "Qwalla uses Face ID to unlock your wallet.",
         "ITSAppUsesNonExemptEncryption": false
       },
-      "buildNumber": "33"
+      "buildNumber": "34"
     },
     "android": {
       "package": "io.qwalla.app",
