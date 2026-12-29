@@ -49,9 +49,9 @@ export default function ModsManager() {
           const tint = mod.tint ?? colors.accent;
           return (
             <View key={mod.id} style={styles.card}>
-              <View style={[styles.icon, { backgroundColor: tint + '22' }]}>
+              <View style={[styles.icon, !mod.logo && { backgroundColor: tint + '22' }]}>
                 {mod.logo ? (
-                  <Image source={mod.logo} style={styles.logo} resizeMode="contain" />
+                  <Image source={mod.logo} style={styles.logo} resizeMode="cover" />
                 ) : (
                   <Ionicons name={mod.icon as any} size={22} color={tint} />
                 )}
@@ -143,7 +143,7 @@ const styles = StyleSheet.create({
     marginBottom: spacing.sm,
   },
   icon: { width: 44, height: 44, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },
-  logo: { width: 26, height: 26 },
+  logo: { width: 44, height: 44, borderRadius: radius.md },
   name: { color: colors.text, fontSize: fontSize.md, fontWeight: '600' },
   tag: { color: colors.textSecondary, fontSize: fontSize.xs, marginTop: 2 },
   actions: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.sm },

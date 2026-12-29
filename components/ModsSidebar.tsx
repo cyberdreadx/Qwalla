@@ -99,9 +99,9 @@ export function ModsSidebar({
                   style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
                   onPress={() => onOpenMod(mod)}
                 >
-                  <View style={[styles.icon, { backgroundColor: (mod.tint ?? colors.accent) + '22' }]}>
+                  <View style={[styles.icon, !mod.logo && { backgroundColor: (mod.tint ?? colors.accent) + '22' }]}>
                     {mod.logo ? (
-                      <Image source={mod.logo} style={styles.logo} resizeMode="contain" />
+                      <Image source={mod.logo} style={styles.logo} resizeMode="cover" />
                     ) : (
                       <Ionicons name={mod.icon as any} size={20} color={mod.tint ?? colors.accent} />
                     )}
@@ -166,7 +166,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  logo: { width: 24, height: 24 },
+  logo: { width: 40, height: 40, borderRadius: radius.md },
   rowName: { color: colors.text, fontSize: fontSize.md, fontWeight: '600' },
   rowTag: { color: colors.textSecondary, fontSize: fontSize.xs, marginTop: 1 },
   empty: { alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.xl },
